@@ -26,7 +26,16 @@
 body{margin:0}
 .viz-root{background:var(--bg);color:var(--text-primary);min-height:100vh;
   font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:16px 14px 40px}
+[hidden]{display:none!important}
 .wrap{max-width:980px;margin:0 auto}
+.viz-root{padding-bottom:96px!important}
+#bnav{position:fixed;left:0;right:0;bottom:0;z-index:50;background:var(--surface-1);border-top:1px solid var(--line);display:flex;justify-content:center;padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+#bnav button{flex:1;max-width:120px;font:inherit;font-size:11px;border:0;background:transparent;color:var(--text-secondary);display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 2px;cursor:pointer}
+#bnav button svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#bnav button[aria-pressed="true"]{color:var(--series-1);font-weight:600}
+.hrow{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;font:inherit;font-size:14px;text-align:left;border:0;border-top:1px solid var(--line);background:transparent;color:inherit;padding:11px 2px;cursor:pointer}
+.hrow:first-of-type{border-top:0}
+.hrow span:last-child{color:var(--text-muted)}
 header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 header h1{font-size:22px;margin:0}
 #refresh{font:inherit;font-size:13px;border:1px solid var(--line);background:transparent;color:var(--text-primary,inherit);border-radius:9px;padding:7px 12px;cursor:pointer;white-space:nowrap}
@@ -124,7 +133,8 @@ tr.sub td{background:var(--bg);font-size:12px;white-space:normal}
 
   <div class="filters" role="group" aria-label="Bereich">
     <div class="seg" id="f-tab">
-      <button data-v="sales" aria-pressed="true">Verkäufe</button>
+      <button data-v="home" hidden>Start</button>
+      <button data-v="sales">Verkäufe</button>
       <button data-v="buys">Käufe</button>
       <button data-v="favs">Favoriten</button>
       <button data-v="bags">Taschen</button>
@@ -137,7 +147,7 @@ tr.sub td{background:var(--bg);font-size:12px;white-space:normal}
       <button data-v="status">Zustand</button>
     </div>
   </div>
-  <div class="filters" role="group" aria-label="Filter" style="margin-top:-6px">
+  <div class="filters" id="f-filters" role="group" aria-label="Filter" style="margin-top:-6px">
     <div class="seg" id="f-range">
       <button data-v="all" aria-pressed="true">Alles</button>
       <button data-v="90">90 Tage</button>
@@ -151,7 +161,13 @@ tr.sub td{background:var(--bg);font-size:12px;white-space:normal}
     </div>
   </div>
 
-  <div id="tab-sales">
+  <div id="tab-home">
+    <section class="kpis" id="h-kpis"></section>
+    <div class="card" id="h-goal"></div>
+    <div class="card"><h2>Heute wichtig</h2><div id="h-todo"></div></div>
+  </div>
+
+  <div id="tab-sales" hidden>
   <section class="kpis" id="kpis"></section>
 
   <div class="card">
@@ -324,6 +340,13 @@ tr.sub td{background:var(--bg);font-size:12px;white-space:normal}
     <div class="card"><h2>Zustände pro Tasche</h2><div class="note">Anzahl der Artikel je Zustand</div><div id="s-bags"></div></div>
   </div>
 
+<nav id="bnav" aria-label="Bereiche">
+  <button data-g="home"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/></svg>Start</button>
+  <button data-g="sell"><svg viewBox="0 0 24 24"><path d="M3 12l9-9h8v8l-9 9z"/><circle cx="15.5" cy="8.5" r="1.2"/></svg>Verkäufe</button>
+  <button data-g="bags"><svg viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6z"/><path d="M9 8a3 3 0 016 0"/></svg>Taschen</button>
+  <button data-g="items"><svg viewBox="0 0 24 24"><path d="M12 20s-8-5-8-11a4.5 4.5 0 018-2.5A4.5 4.5 0 0120 9c0 6-8 11-8 11z"/></svg>Artikel</button>
+  <button data-g="money"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15 9a3.5 3.5 0 100 6M7.5 11h5M7.5 13.5h5"/></svg>Geld</button>
+</nav>
   <footer id="foot"></footer>
 </div>
 <div id="tip" role="tooltip"></div>
@@ -609,9 +632,9 @@ document.getElementById("f-tab").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   for (const x of e.currentTarget.children) x.setAttribute("aria-pressed", x === b);
   state.tab = b.dataset.v;
-  for (const t of ["sales", "buys", "favs", "bags", "pend", "likes", "quota", "months", "fore", "money", "status"]) document.getElementById("tab-" + t).hidden = state.tab !== t;
+  for (const t of ["home", "sales", "buys", "favs", "bags", "pend", "likes", "quota", "months", "fore", "money", "status"]) document.getElementById("tab-" + t).hidden = state.tab !== t;
   try { localStorage.setItem("selldash-tab", state.tab); } catch (_) {}
-  hideTip(); render();
+  syncNav(); hideTip(); render();
 });
 
 /* ---------- Favoriten ---------- */
@@ -975,6 +998,45 @@ function renderMoney(){
   });
 }
 
+/* ---------- Navigation und Startseite ---------- */
+const GROUPS = {home: ["home"], sell: ["sales", "quota", "months"], bags: ["bags", "pend"], items: ["likes", "favs", "buys", "status"], money: ["money", "fore"]};
+const lastIn = {};
+const groupOf = t => Object.keys(GROUPS).find(g => GROUPS[g].includes(t)) || "home";
+function gotoTab(t){ document.querySelector(`#f-tab [data-v="${t}"]`).click(); window.scrollTo(0, 0); }
+function syncNav(){
+  const g = groupOf(state.tab); lastIn[g] = state.tab;
+  document.querySelectorAll("#bnav button").forEach(b => b.setAttribute("aria-pressed", b.dataset.g === g));
+  document.querySelectorAll("#f-tab button").forEach(b => { b.hidden = !GROUPS[g].includes(b.dataset.v); });
+  document.getElementById("f-tab").parentElement.hidden = GROUPS[g].length < 2;
+  document.getElementById("f-filters").hidden = g === "home" || state.tab === "money" || state.tab === "fore";
+}
+document.getElementById("bnav").addEventListener("click", e => { const b = e.target.closest("button"); if (b) gotoTab(lastIn[b.dataset.g] || GROUPS[b.dataset.g][0]); });
+function renderHome(){
+  const now = Date.now(), d = new Date(), mk = `${d.getFullYear()}-${d.getMonth()}`;
+  let goal = 0; try { goal = +localStorage.getItem("selldash_goal") || 0; } catch (_) {}
+  const got = sum(D.sales.filter(x => { const t = new Date(x.sold_at); return `${t.getFullYear()}-${t.getMonth()}` === mk; }), x => x.net);
+  const on = D.items.filter(i => i.status === "Online"), ratio = shareRatio();
+  const pend = D.pending || [], pendNet = sum(pend, p => p.price * ratio(p.price));
+  const S = survival();
+  const fc = N => { let net = 0; for (const i of on) { const t0 = startOf(i); if (t0 == null) continue; const a = (now - t0) / DAY, s0 = S(a); net += (s0 > 0.02 ? 1 - S(a + N) / s0 : 0) * i.price * ratio(i.price); } return net; };
+  const left = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate(), exp = fc(left);
+  const tile = ([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${s}</div></div>`;
+  document.getElementById("h-kpis").innerHTML = [["Guthaben", D.credit_now != null ? eur.format(D.credit_now) : "–", "bei Sellpy"], ["Netto im Monat", eur0.format(got), goal ? `von ${eur0.format(goal)}` : "Ziel unter Geld → Prognose"],
+    ["Online", on.length.toLocaleString("de-DE"), eur0.format(sum(on, i => i.price)) + " Preise"], ["Offen", eur0.format(pendNet), `${pend.length} nicht abgerechnet`]].map(tile).join("");
+  document.getElementById("h-goal").innerHTML = goal ? `<h2>Monatsziel</h2><div class="pbar"><i style="width:${Math.min(got / goal * 100, 100).toFixed(1)}%"></i></div><div class="plab"><span>${pct(got / goal)} erreicht</span><span>erwartet noch ≈ ${eur0.format(exp)}</span></div>` :
+    `<h2>Ausblick</h2><div class="note">Erwartetes Netto in den nächsten 30 Tagen: <b>${eur0.format(fc(30))}</b></div>`;
+  const recent = D.sales.filter(x => now - new Date(x.sold_at).getTime() < 3 * DAY).length;
+  const exd = D.items.filter(i => i.outcome === "expired" && i.end_at && startOf(i)).map(i => (new Date(i.end_at).getTime() - startOf(i)) / DAY).filter(x => x > 0), typ = med2(exd);
+  const near = typ ? on.filter(i => startOf(i) && (now - startOf(i)) / DAY >= typ * 0.8).length : 0;
+  const minus = D.bags.filter(b => b.online > 0 && b.gross - b.commission - b.ad_fee - b.unsold_fee - b.reserved_fee < 0).length;
+  const likes = (D.likes || []).filter(l => l.likes >= 5).length;
+  const rows = [[recent, `${recent} Verkäufe in den letzten 3 Tagen`, "sales"], [pend.length, `${pend.length} verkaufte Artikel noch nicht abgerechnet`, "pend"], [near, `${near} Artikel nah am typischen Ablauf`, "fore"],
+    [minus, `${minus} Taschen im Minus, noch mit Online-Artikeln`, "bags"], [likes, `${likes} Artikel mit mindestens 5 Likes`, "likes"]].filter(r => r[0] > 0);
+  const el = document.getElementById("h-todo");
+  el.innerHTML = rows.length ? rows.map(r => `<button class="hrow" data-go="${r[2]}"><span>${r[1]}</span><span>›</span></button>`).join("") : '<div class="empty">Nichts Dringendes.</div>';
+  el.querySelectorAll("[data-go]").forEach(b => b.onclick = () => gotoTab(b.dataset.go));
+}
+
 function renderQuota(){
   const I = D.items.filter(i => i.outcome && kidsOk(i) && inPeriod(new Date(i.created_at)));
   const sold = I.filter(i => i.outcome === "sold"), exp = I.filter(i => i.outcome === "expired"), on = I.filter(i => i.outcome === "online");
@@ -1087,6 +1149,7 @@ function renderBags(){
 
 /* ---------- Render ---------- */
 function render(){
+  if (state.tab === "home") { renderHome(); return; }
   if (state.tab === "bags") { renderBags(); return; }
   if (state.tab === "pend") { renderPend(); return; }
   if (state.tab === "likes") { renderLikes(); return; }
@@ -1130,8 +1193,8 @@ const built = new Date(D.built_at);
 document.getElementById("stand").textContent = `Stand ${dFmt.format(built)}, ${built.toLocaleTimeString("de-DE", {hour:"2-digit", minute:"2-digit"})} Uhr · ${D.sales.length} Verkäufe · ${(D.purchases || []).length} Käufe · ${D.favs.length} Favoriten`;
 document.getElementById("foot").textContent = "Quelle: dein Sellpy-Konto. Netto = Verkaufspreis minus Sellpy-Provision und Anzeigengebühr, so wie Sellpy es je Artikel bucht. Rücksendungen und Erstattungen bei Käufen kommen direkt von Sellpy. Favoriten: aktuelle Einträge deiner Favoritenliste mit den Angaben aus dem Sellpy-Shop; Artikel, die dort nicht mehr gelistet sind, haben keine Details mehr.";
 if (!D.items.some(i => i.kids) && !D.purchases.some(p => p.kids) && !D.favs.some(f => f.kids)) document.getElementById("f-kids").hidden = true;
-try { const t = localStorage.getItem("selldash-tab"); if (t === "buys" || t === "favs" || t === "bags" || t === "pend" || t === "likes" || t === "quota" || t === "months" || t === "fore" || t === "money" || t === "status") document.querySelector(`#f-tab [data-v="${t}"]`).click(); } catch (_) {}
-render();
+{ let t = "home"; try { t = localStorage.getItem("selldash-tab") || "home"; } catch (_) {}
+  if (!document.querySelector(`#f-tab [data-v="${t}"]`)) t = "home"; gotoTab(t); }
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(render, 150); });
 
 // ---- Aktualisieren-Knopf: startet den GitHub-Workflow und lädt danach neu ----
