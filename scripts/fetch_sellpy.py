@@ -156,6 +156,13 @@ def notify_events(hist, snapshot, own_items):
     for h in own_items:
         if (h.get("fav_count") or 0) >= 5 and h["objectId"] not in old_likes:
             msgs.append(("Viele Likes", f"{h['fav_count']} Likes auf einen deiner Artikel"))
+    old_fav = {x["objectId"]: (x.get("pricing") or {}).get("amount") for x in hist.get("fav_items", [])}
+    for h in snapshot.get("fav_items", []):
+        new, old = (h.get("pricing") or {}).get("amount"), old_fav.get(h["objectId"])
+        if new is not None and old is not None and new < old - 0.004:
+            m = h.get("metadata") or {}
+            nm = " ".join(str(x) for x in (m.get("brand"), m.get("type")) if x) or "Favorit"
+            msgs.append(("Favorit günstiger", f"{nm}: {old:.2f} € → {new:.2f} €".replace(".", ",")))
     topic = os.environ.get("NTFY_TOPIC", "").strip()
     print(f"Ereignisse: {len(msgs)}" + ("" if topic else " (kein NTFY_TOPIC gesetzt, nichts gesendet)"))
     if not topic or not msgs:
@@ -285,6 +292,18 @@ def main():
             print(f"Eigene Online-Artikel mit Details: {len(own_items)} von {len(own_ids)}, mit Likes: {sum(1 for h in own_items if (h.get('fav_count') or 0) > 0)}")
         except Exception as e:  # noqa: BLE001
             print(f"Favoriten übersprungen ({type(e).__name__}: {str(e)[:120]})")
+        reserved = []
+        try:
+            for e in s.pages("""query X($first: Int, $after: String) {
+              reservedBalanceTransactions(first: $first, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                edges { node { objectId type delta createdAt settledAt item { objectId } sale { objectId } } }
+              } }""", "reservedBalanceTransactions"):
+                reserved.append({"i": (e.get("item") or {}).get("objectId"), "s": (e.get("sale") or {}).get("objectId"),
+                                 "t": e.get("type"), "a": (e.get("delta") or {}).get("amount"), "settled": bool(e.get("settledAt"))})
+        except Exception as e:  # noqa: BLE001
+            print(f"Reservierte Buchungen übersprungen ({type(e).__name__}: {str(e)[:100]})")
+        print(f"Reservierte Buchungen: {len(reserved)}")
         credit_now = s.q('query { currentUserCredit(currency: "EUR") }', allow_errors=True).get("data", {}).get("currentUserCredit")
         print(f"Credit-Buchungen: {len(credits)}")
         browser.close()
@@ -293,7 +312,7 @@ def main():
     print(f"Artikel-Merkmale: {', '.join(meta_keys)}")
 
     snapshot = {"fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "items": items, "balance": balance,
-                "bags": bags, "credits": credits, "orders": orders, "claims": claims, "credit_now": credit_now, "item_fields": fields,
+                "bags": bags, "credits": credits, "orders": orders, "claims": claims, "credit_now": credit_now, "reserved": reserved, "item_fields": fields,
                 "wishlist": wish, "fav_items": fav_items, "fav_available": fav_avail, "own_items": own_items}
 
     # Verlauf: Artikel und Buchungen werden zusammengeführt, damit nichts verloren geht

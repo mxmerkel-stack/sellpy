@@ -132,6 +132,8 @@ tr.sub td{background:var(--bg);font-size:12px;white-space:normal}
       <button data-v="likes">Likes</button>
       <button data-v="quota">Quote</button>
       <button data-v="months">Monate</button>
+      <button data-v="fore">Prognose</button>
+      <button data-v="money">Geld</button>
       <button data-v="status">Zustand</button>
     </div>
   </div>
@@ -281,6 +283,32 @@ tr.sub td{background:var(--bg);font-size:12px;white-space:normal}
     <section class="kpis" id="m-kpis"></section>
     <div class="card"><h2>Netto aus Verkäufen pro Monat</h2><div class="note">Netto nach Provision und Anzeigengebühr, nach Verkaufsdatum</div><div id="m-chart"></div></div>
     <div class="card"><h2>Monatsübersicht</h2><div class="note" id="m-note"></div><div id="m-table"></div></div>
+  </div>
+
+  <div id="tab-fore" hidden>
+    <section class="kpis" id="p-kpis"></section>
+    <div class="card"><h2>Monatsziel</h2><div class="note">Netto aus Verkäufen im laufenden Monat (nach Verkaufsdatum der Abrechnung)</div>
+      <div style="display:flex;gap:8px;align-items:center;margin:6px 0"><span>Ziel</span><input id="p-goal" type="number" inputmode="decimal" min="0" step="10" style="width:90px;font:inherit;padding:6px 8px;border-radius:9px;border:1px solid var(--line);background:transparent;color:inherit"><span>€ netto</span></div>
+      <div id="p-goalbar"></div></div>
+    <div class="card"><h2>Prognose nächste 30/60/90 Tage</h2><div class="note" id="p-note"></div><div id="p-table"></div></div>
+    <div class="card"><h2>Alter der Online-Artikel</h2><div class="note" id="p-agenote"></div><div id="p-age"></div><div id="p-old"></div></div>
+    <div class="card"><h2>Preis und Verkaufsdauer</h2><div class="note">Mittlere Tage online bis zum Verkauf, je Preisklasse (verkaufte Artikel)</div><div id="p-price"></div></div>
+    <div class="grid2">
+      <div class="card"><h2>Verkäufe nach Wochentag</h2><div class="note">Anzahl nach Abrechnungsdatum</div><div id="p-wd"></div></div>
+      <div class="card"><h2>Verkäufe nach Monat</h2><div class="note">Anzahl nach Abrechnungsdatum, alle Jahre zusammen</div><div id="p-mo"></div></div>
+    </div>
+  </div>
+
+  <div id="tab-money" hidden>
+    <section class="kpis" id="g-kpis"></section>
+    <div class="card"><h2>Auszahlungen pro Monat</h2><div class="note" id="g-pnote"></div><div id="g-pay"></div><div id="g-paylist"></div></div>
+    <div class="card"><h2>Sellpy-Credits</h2><div class="note">Buchungen auf dein Guthaben nach Art</div><div id="g-credits"></div></div>
+    <div class="card"><h2>Versand und Rabatte (Käufe)</h2><div class="note">Aus den Bestellpositionen: was du bezahlt und was dir erlassen wurde</div><div id="g-ship"></div></div>
+    <div class="card"><h2>Reklamationen und Erstattungen</h2><div class="note" id="g-cnote"></div><div id="g-claims"></div></div>
+    <div class="card"><h2>Durchlaufzeit der Taschen</h2><div class="note" id="g-lagnote"></div><div id="g-lag"></div></div>
+    <div class="card"><h2>Reservierte Gebühren</h2><div class="note" id="g-res"></div></div>
+    <div class="card"><h2>Export (CSV)</h2><div class="note">Tabellen zum Weiterverarbeiten, z. B. in Excel</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="more" data-csv="items">Artikel</button><button class="more" data-csv="sales">Verkäufe</button><button class="more" data-csv="purchases">Käufe</button><button class="more" data-csv="payouts">Auszahlungen</button></div></div>
   </div>
 
   <div id="tab-status" hidden>
@@ -580,7 +608,7 @@ document.getElementById("f-tab").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   for (const x of e.currentTarget.children) x.setAttribute("aria-pressed", x === b);
   state.tab = b.dataset.v;
-  for (const t of ["sales", "buys", "favs", "bags", "pend", "likes", "quota", "months", "status"]) document.getElementById("tab-" + t).hidden = state.tab !== t;
+  for (const t of ["sales", "buys", "favs", "bags", "pend", "likes", "quota", "months", "fore", "money", "status"]) document.getElementById("tab-" + t).hidden = state.tab !== t;
   try { localStorage.setItem("selldash-tab", state.tab); } catch (_) {}
   hideTip(); render();
 });
@@ -796,6 +824,120 @@ function renderMonths(){
     [...R].reverse().map(r => `<tr style="border-top:1px solid var(--line)"><td>${mName(r.k)}</td><td align="right">${r.n}</td><td align="right">${eur0.format(r.gross)}</td><td align="right">${eur0.format(r.net)}</td><td align="right">${eur0.format(r.buy)}</td><td align="right" class="${r.net - r.buy < 0 ? "neg" : "pos"}">${eur0.format(r.net - r.buy)}</td></tr>`).join("") + "</tbody></table></div>" : '<div class="empty">Keine Daten.</div>';
 }
 
+
+/* ---------- Prognose ---------- */
+const med2 = a => { const b = a.filter(x => x != null).sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
+const startOf = i => { const t = i.put_at || i.assorted_at || i.created_at; return t ? new Date(t).getTime() : null; };
+function survival(){
+  // Kaplan-Meier: Ereignis = verkauft; abgelaufene und noch online stehende Artikel sind "zensiert"
+  const now = Date.now(), ev = [];
+  for (const i of D.items) {
+    const t0 = startOf(i); if (t0 == null) continue;
+    if (i.outcome === "sold") { const s = D.sales.find(x => x.id === i.id); if (s && s.days_listed != null) ev.push([Math.max(s.days_listed, 0), 1]); }
+    else if (i.outcome === "expired" && i.end_at) ev.push([Math.max((new Date(i.end_at).getTime() - t0) / DAY, 0), 0]);
+    else if (i.outcome === "online") ev.push([Math.max((now - t0) / DAY, 0), 0]);
+  }
+  ev.sort((a, b) => a[0] - b[0]);
+  let S = 1, risk = ev.length; const steps = [];
+  for (let k = 0; k < ev.length;) {
+    let j = k, d = 0; while (j < ev.length && ev[j][0] === ev[k][0]) { d += ev[j][1]; j++; }
+    if (d) { S *= 1 - d / risk; steps.push([ev[k][0], S]); }
+    risk -= j - k; k = j;
+  }
+  return t => { let v = 1; for (const [d, s] of steps) { if (d <= t) v = s; else break; } return v; };
+}
+function renderFore(){
+  const S = survival(), ratio = shareRatio(), now = Date.now();
+  const on = D.items.filter(i => i.status === "Online" && kidsOk(i));
+  const cell = N => { let n = 0, net = 0; for (const i of on) { const t0 = startOf(i); if (t0 == null) continue; const a = (now - t0) / DAY, s0 = S(a);
+      const p = s0 > 0.02 ? 1 - S(a + N) / s0 : 0; n += p; net += p * i.price * ratio(i.price); } return {n, net}; };
+  const c30 = cell(30), c60 = cell(60), c90 = cell(90);
+  document.getElementById("p-kpis").innerHTML = [["Erwartet 30 Tage", eur0.format(c30.net), `≈ ${c30.n.toFixed(1).replace(".", ",")} Verkäufe`],
+    ["Erwartet 90 Tage", eur0.format(c90.net), `≈ ${c90.n.toFixed(1).replace(".", ",")} Verkäufe`],
+    ["Online", on.length.toLocaleString("de-DE"), eur0.format(sum(on, i => i.price)) + " Preise"],
+    ["Ø Netto/Verkauf", c90.n ? eur.format(c90.net / c90.n) : "–", "aus der Prognose"]].map(([k, v, d]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`).join("");
+  document.getElementById("p-table").innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th align="left">Zeitraum</th><th align="right">Verkäufe</th><th align="right">Netto</th></tr></thead><tbody>` +
+    [[30, c30], [60, c60], [90, c90]].map(([n, c]) => `<tr style="border-top:1px solid var(--line)"><td>${n} Tage</td><td align="right">≈ ${c.n.toFixed(1).replace(".", ",")}</td><td align="right">${eur0.format(c.net)}</td></tr>`).join("") + "</tbody></table>";
+  document.getElementById("p-note").textContent = "Schätzung, kein Sellpy-Wert: aus deiner bisherigen Verkaufsdauer (je älter ein Artikel, desto angepasster), gewichtet mit den Preisen der Online-Artikel und deinem typischen Netto-Anteil. Preissenkungen durch Sellpy sind darin nur indirekt enthalten.";
+  // Monatsziel
+  const inp = document.getElementById("p-goal"); let goal = 0; try { goal = +localStorage.getItem("selldash_goal") || 0; } catch (_) {}
+  if (document.activeElement !== inp) inp.value = goal || "";
+  const d = new Date(), mk = `${d.getFullYear()}-${d.getMonth()}`;
+  const got = sum(D.sales.filter(x => { const t = new Date(x.sold_at); return `${t.getFullYear()}-${t.getMonth()}` === mk && kidsOk(x); }), x => x.net);
+  const left = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate(), exp = cell(left).net;
+  document.getElementById("p-goalbar").innerHTML = goal ? `<div class="pbar"><i style="width:${Math.min(got / goal * 100, 100).toFixed(1)}%"></i></div><div class="plab">${eur0.format(got)} von ${eur0.format(goal)} (${pct(got / goal)}) · noch erwartet ≈ ${eur0.format(exp)} bis Monatsende${got + exp >= goal ? " → Ziel in Reichweite" : ""}</div>` : `<div class="empty">Ziel eintragen, um den Fortschritt zu sehen. Bisher im Monat: ${eur0.format(got)}.</div>`;
+  inp.onchange = () => { try { localStorage.setItem("selldash_goal", String(+inp.value || 0)); } catch (_) {} renderFore(); };
+  // Alter / Ablauf
+  const ages = on.map(i => { const t0 = startOf(i); return t0 == null ? null : (now - t0) / DAY; });
+  const exd = D.items.filter(i => i.outcome === "expired" && i.end_at && startOf(i)).map(i => (new Date(i.end_at).getTime() - startOf(i)) / DAY).filter(x => x > 0).sort((a, b) => a - b);
+  const typ = med2(exd);
+  document.getElementById("p-agenote").textContent = typ ? `Sellpy nennt kein Ablaufdatum. Bisher abgelaufene Artikel liefen nach ${Math.round(exd[0])}–${Math.round(exd[exd.length - 1])} Tagen ab (Median ${Math.round(typ)}). Wer darüber liegt, ist ein Kandidat.` : "Sellpy nennt kein Ablaufdatum, und es gibt noch keine abgelaufenen Artikel als Vergleich.";
+  hbars("p-age", buckets(ages.map(a => ({a})), x => x.a, [0, 14, 30, 60, 90, 120, 150, Infinity], " T").filter(r => r.n), r => r.n, r => `<b>${esc(r.label)}</b><br>${r.n} Artikel online`);
+  const old = typ ? on.map((i, k) => ({i, a: ages[k]})).filter(x => x.a != null && x.a >= typ * 0.8).sort((x, y) => y.a - x.a) : [];
+  document.getElementById("p-old").innerHTML = old.length ? `<div class="note" style="margin-top:8px">Nah am typischen Ablauf (ab ${Math.round(typ * 0.8)} Tagen): ${old.length} Artikel</div><ul class="sub">` + old.slice(0, 12).map(x => `<li>${esc(x.i.brand)} · ${esc(x.i.kind)} · ${eur.format(x.i.price)} · ${Math.round(x.a)} Tage online</li>`).join("") + "</ul>" : "";
+  // Preis vs. Dauer
+  const sd = D.sales.filter(x => x.days_listed != null && kidsOk(x)), edges = [0, 3, 5, 8, 12, 20, 35, Infinity];
+  const pr = edges.slice(0, -1).map((lo, k) => { const r = sd.filter(x => x.price >= lo && x.price < edges[k + 1]); return {label: edges[k + 1] === Infinity ? `ab ${lo} €` : `${lo}–${edges[k + 1]} €`, n: r.length, v: med2(r.map(x => x.days_listed)) || 0}; }).filter(r => r.n);
+  hbars("p-price", pr, r => `${Math.round(r.v)} T`, r => `<b>${esc(r.label)}</b><br>Median ${Math.round(r.v)} Tage · ${r.n} Verkäufe`);
+  // Wochentag / Monat
+  const S2 = D.sales.filter(kidsOk), WD = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"], MO = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+  const wd = WD.map((l, k) => { const r = S2.filter(x => (new Date(x.sold_at).getDay() + 6) % 7 === k); return {label: l, v: r.length, net: sum(r, x => x.net)}; });
+  hbars("p-wd", wd, r => r.v, r => `<b>${r.label}</b><br>${r.v} Verkäufe · netto ${eur.format(r.net)}`);
+  const mo = MO.map((l, k) => { const r = S2.filter(x => new Date(x.sold_at).getMonth() === k); return {label: l, v: r.length, net: sum(r, x => x.net)}; }).filter(r => r.v);
+  hbars("p-mo", mo, r => r.v, r => `<b>${r.label}</b><br>${r.v} Verkäufe · netto ${eur.format(r.net)}`);
+}
+
+/* ---------- Geld ---------- */
+function csvDownload(name, rows){
+  if (!rows.length) return;
+  const keys = Object.keys(rows[0]), q = v => { v = v == null ? "" : String(v); return /[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  const txt = "﻿" + [keys.join(";"), ...rows.map(r => keys.map(k => q(typeof r[k] === "number" ? String(r[k]).replace(".", ",") : r[k])).join(";"))].join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], {type:"text/csv;charset=utf-8"})); a.download = `selldash-${name}.csv`; document.body.appendChild(a); a.click(); a.remove();
+}
+function renderMoney(){
+  const P = D.payouts || [], tot = sum(P, p => p.amount), key = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+  const pend = D.pending || [], ratio = shareRatio(), pendNet = sum(pend, p => p.price * ratio(p.price));
+  document.getElementById("g-kpis").innerHTML = [["Sellpy-Guthaben", D.credit_now != null ? eur.format(D.credit_now) : "–", "aktuell verfügbar"],
+    ["Ausgezahlt gesamt", eur0.format(tot), `${P.length} Auszahlungen`],
+    ["Noch offen", eur0.format(pendNet), `${pend.length} verkaufte, nicht abgerechnete Artikel (geschätzt)`],
+    ["Verkauf → Auszahlung", D.lag_median != null ? `${D.lag_median} Tage` : "–", D.lag_median != null ? `Median aus ${D.lag_n} Artikeln` : "noch zu wenig Daten"]].map(([k, v, d]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`).join("");
+  const M = new Map(); for (const p of P) M.set(key(p.at), (M.get(key(p.at)) || 0) + p.amount);
+  const mn = k => { const [y, m] = k.split("-"); return new Date(+y, +m - 1, 1).toLocaleDateString("de-DE", {month:"short", year:"2-digit"}); };
+  hbars("g-pay", [...M].sort().map(([k, v]) => ({label: mn(k), v})), r => eur0.format(r.v), r => `<b>${r.label}</b><br>${eur.format(r.v)} ausgezahlt`);
+  document.getElementById("g-pnote").textContent = "Auszahlungen aus Verkäufen auf dein Sellpy-Guthaben (Verkaufsanteil nach Abzug der Gebühren)";
+  document.getElementById("g-paylist").innerHTML = P.length ? `<ul class="sub" style="margin-top:8px">` + [...P].sort((a, b) => a.at < b.at ? 1 : -1).slice(0, 8).map(p => `<li>${dFmt.format(new Date(p.at))} · ${eur.format(p.amount)}</li>`).join("") + "</ul>" : "";
+  const CT = {SALE_PAYOUT: "Auszahlung aus Verkauf", PURCHASE: "Einkauf bei Sellpy"}, C = new Map();
+  for (const c of D.credits || []) { const r = C.get(c.type) || {n: 0, v: 0}; r.n++; r.v += c.amount; C.set(c.type, r); }
+  document.getElementById("g-credits").innerHTML = C.size ? `<table style="width:100%;border-collapse:collapse;font-size:13px"><tbody>` + [...C].sort((a, b) => Math.abs(b[1].v) - Math.abs(a[1].v)).map(([t, r]) => `<tr style="border-top:1px solid var(--line)"><td>${esc(CT[t] || t)}</td><td align="right">${r.n}×</td><td align="right" class="${r.v < 0 ? "neg" : "pos"}">${eur.format(r.v)}</td></tr>`).join("") + "</tbody></table>" : '<div class="empty">Keine Daten.</div>';
+  const O = (D.orders || []).filter(o => o.status !== "Storniert");
+  document.getElementById("g-ship").innerHTML = O.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px"><tbody>` + [
+    ["Bestellungen", O.length.toLocaleString("de-DE")], ["Versand bezahlt", eur.format(sum(O, o => o.freight))], ["Versand erlassen (z. B. First)", eur.format(sum(O, o => o.save_ship))],
+    ["Schnellbearbeitung erlassen", eur.format(sum(O, o => o.save_fast))], ["Artikelrabatte", eur.format(sum(O, o => o.save_item))], ["Rücksende-/Reklamationskosten", eur.format(sum(O, o => o.claim_fees))]].map(([k, v]) => `<tr style="border-top:1px solid var(--line)"><td>${k}</td><td align="right">${v}</td></tr>`).join("") + "</tbody></table>" : '<div class="empty">Keine Bestellungen.</div>';
+  const CL = D.claims || [], CTy = t => t === "claim" ? "Reklamation" : "Rücksendung", CM = new Map();
+  for (const c of CL) { const k = `${CTy(c.type)} · ${c.status}`; const r = CM.get(k) || {label: k, v: 0, val: 0}; r.v++; r.val += c.price || 0; CM.set(k, r); }
+  const refunded = sum(O, o => o.refunded);
+  document.getElementById("g-cnote").textContent = `${CL.length} Vorgänge · erstattet laut Bestellpositionen ${eur.format(refunded)}`;
+  const br = new Map(); for (const c of CL) if (c.brand) br.set(c.brand, (br.get(c.brand) || 0) + 1);
+  document.getElementById("g-claims").innerHTML = CL.length ? `<div id="g-cl1"></div><div class="note" style="margin-top:8px">Häufigste Marken bei Rücksendungen</div><div id="g-cl2"></div>` : '<div class="empty">Keine Reklamationen oder Rücksendungen.</div>';
+  if (CL.length) { hbars("g-cl1", [...CM.values()].sort((a, b) => b.v - a.v), r => `${r.v}× · ${eur.format(r.val)}`, r => `<b>${esc(r.label)}</b><br>${r.v} Vorgänge · Wert ${eur.format(r.val)}`);
+    hbars("g-cl2", [...br].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([label, v]) => ({label, v})), r => r.v, r => `<b>${esc(r.label)}</b><br>${r.v} Rücksendungen`); }
+  const B = (D.bags || []).filter(b => b.created_at).map(b => ({b, recv: b.received_at ? (new Date(b.received_at) - new Date(b.created_at)) / DAY : null, on: b.first_online && b.received_at ? (new Date(b.first_online) - new Date(b.received_at)) / DAY : null}));
+  const m1 = med2(B.map(x => x.recv)), m2 = med2(B.map(x => x.on));
+  document.getElementById("g-lagnote").textContent = `Median: Tasche bestellt → sortiert ${m1 == null ? "–" : Math.round(m1) + " Tage"} · sortiert → erster Artikel online ${m2 == null ? "–" : Math.round(m2) + " Tage"}. „Sortiert“ = Datum, an dem der erste Artikel der Tasche erfasst wurde (nicht das Eintreffen bei Sellpy).`;
+  document.getElementById("g-lag").innerHTML = B.length ? `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th align="left">Tasche</th><th align="right">bis sortiert</th><th align="right">bis online</th></tr></thead><tbody>` +
+    [...B].reverse().slice(0, 10).map(x => `<tr style="border-top:1px solid var(--line)"><td>${dFmt.format(new Date(x.b.created_at))}</td><td align="right">${x.recv == null ? "–" : Math.round(x.recv) + " T"}</td><td align="right">${x.on == null ? "–" : Math.round(x.on) + " T"}</td></tr>`).join("") + "</tbody></table></div>" : '<div class="empty">Keine Daten.</div>';
+  const rc = sum(D.bags, b => b.reserved_calc || 0), rx = sum(D.bags, b => b.reserved_fee || 0);
+  document.getElementById("g-res").textContent = D.reserved_known ? `Von Sellpy für Online-Artikel reserviert: ${eur.format(rx)} (${D.reserved_n} Buchungen, laut Sellpy). Bisherige Annahme ${eur.format(D.ad_fee_unit)} je Artikel ergäbe ${eur.format(rc)}${Math.abs(rx - rc) < 0.005 ? " – deckt sich." : "."}` : "Reservierte Buchungen konnte Sellpy diesmal nicht liefern; Näherung: " + eur.format(D.ad_fee_unit) + " je Online-Artikel.";
+  document.querySelectorAll("[data-csv]").forEach(btn => btn.onclick = () => {
+    const k = btn.dataset.csv;
+    const rows = k === "items" ? D.items.map(({id, brand, kind, size, condition, category, price, status, bag, created_at, put_at}) => ({id, marke: brand, art: kind, groesse: size, zustand: condition, kategorie: category, preis: price, status, tasche: bag, erstellt: created_at, online_seit: put_at}))
+      : k === "sales" ? D.sales.map(x => ({id: x.id, marke: x.brand, art: x.kind, kategorie: x.category, preis: x.price, netto: x.net, provision: x.commission, anzeigengebuehr: x.ad_fee, verkauft: x.sold_at, tage_online: x.days_listed, tasche: x.bag}))
+      : k === "purchases" ? (D.purchases || []).map(x => ({bestellung: x.order, datum: x.at, marke: x.brand, art: x.kind, groesse: x.size, kategorie: x.category, preis: x.price, status: x.status}))
+      : P.map(x => ({datum: x.at, betrag: x.amount}));
+    csvDownload(k, rows);
+  });
+}
+
 function renderQuota(){
   const I = D.items.filter(i => i.outcome && kidsOk(i) && inPeriod(new Date(i.created_at)));
   const sold = I.filter(i => i.outcome === "sold"), exp = I.filter(i => i.outcome === "expired"), on = I.filter(i => i.outcome === "online");
@@ -913,6 +1055,8 @@ function render(){
   if (state.tab === "likes") { renderLikes(); return; }
   if (state.tab === "quota") { renderQuota(); return; }
   if (state.tab === "months") { renderMonths(); return; }
+  if (state.tab === "fore") { renderFore(); return; }
+  if (state.tab === "money") { renderMoney(); return; }
   if (state.tab === "status") { renderStatus(); return; }
   if (state.tab === "buys") { renderBuys(); return; }
   if (state.tab === "favs") { renderFavs(); return; }
@@ -949,7 +1093,7 @@ const built = new Date(D.built_at);
 document.getElementById("stand").textContent = `Stand ${dFmt.format(built)}, ${built.toLocaleTimeString("de-DE", {hour:"2-digit", minute:"2-digit"})} Uhr · ${D.sales.length} Verkäufe · ${(D.purchases || []).length} Käufe · ${D.favs.length} Favoriten`;
 document.getElementById("foot").textContent = "Quelle: dein Sellpy-Konto. Netto = Verkaufspreis minus Sellpy-Provision und Anzeigengebühr, so wie Sellpy es je Artikel bucht. Rücksendungen und Erstattungen bei Käufen kommen direkt von Sellpy. Favoriten: aktuelle Einträge deiner Favoritenliste mit den Angaben aus dem Sellpy-Shop; Artikel, die dort nicht mehr gelistet sind, haben keine Details mehr.";
 if (!D.items.some(i => i.kids) && !D.purchases.some(p => p.kids) && !D.favs.some(f => f.kids)) document.getElementById("f-kids").hidden = true;
-try { const t = localStorage.getItem("selldash-tab"); if (t === "buys" || t === "favs" || t === "bags" || t === "pend" || t === "likes" || t === "quota" || t === "months" || t === "status") document.querySelector(`#f-tab [data-v="${t}"]`).click(); } catch (_) {}
+try { const t = localStorage.getItem("selldash-tab"); if (t === "buys" || t === "favs" || t === "bags" || t === "pend" || t === "likes" || t === "quota" || t === "months" || t === "fore" || t === "money" || t === "status") document.querySelector(`#f-tab [data-v="${t}"]`).click(); } catch (_) {}
 render();
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(render, 150); });
 

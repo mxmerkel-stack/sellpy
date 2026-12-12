@@ -120,7 +120,8 @@ def transform(raw):
         row = {"id": it["objectId"], "brand": brand, "kind": kind, "size": size, "condition": flat(meta.get("condition")),
                "category": category(flat(meta.get("type"))), "kids": is_kids(meta, raw_size), "demography": flat(meta.get("demography")), "price": price,
                "status": STATUS.get(status, status or "Unbekannt"), "raw": status or "", "bag": (it.get("bag") or {}).get("objectId"),
-               "created_at": it.get("createdAt")}
+               "created_at": it.get("createdAt"), "put_at": it.get("putOnShelfAt"), "assorted_at": it.get("assortedAt"),
+               "end_at": it.get("updatedAt") if status not in ("utlagd", "registrerad", "processing") else None}
         items.append(row)
         if sold_tx or status in SOLD:
             sold_at = it.get("paidAt") or (sold_tx[0]["createdAt"] if sold_tx else None)
@@ -153,6 +154,13 @@ def transform(raw):
     # Sellpy zieht die Anzeigengebühr für Artikel, die noch online sind, schon als "reserviert" ab (App: Verkaufsanteil -> Anzeigengebühren)
     fee_amounts = [round(-t["delta"]["amount"] / 100, 2) for t in raw.get("balance", []) if t["type"] == "itemAdFee"]
     ad_fee_unit = max(set(fee_amounts), key=fee_amounts.count) if fee_amounts else 1.2
+    online_ids = {i["id"] for i in items if i["status"] == "Online"}
+    res_by_bag, res_n = defaultdict(float), 0
+    for r_ in raw.get("reserved") or []:
+        if r_.get("t") == "itemAdFee" and not r_.get("settled") and r_.get("i") in online_ids and r_.get("a") is not None:
+            res_by_bag[bag_of.get(r_["i"])] += -r_["a"] / 100
+            res_n += 1
+    have_res = bool(raw.get("reserved"))
     bags = []
     for b in raw.get("bags", []):
         bi = [i for i in items if i["bag"] == b["objectId"]]
@@ -163,7 +171,10 @@ def transform(raw):
                      "pending": sum(1 for s in bs if s["net"] is None), "pending_gross": sum(s["price"] for s in bs if s["net"] is None),
                      "commission": sum(s["commission"] or 0 for s in bs), "ad_fee": sum(s["ad_fee"] or 0 for s in bs),
                      "unsold_fee": unsold_by_bag.get(b["objectId"], 0.0),
-                     "reserved_fee": round(ad_fee_unit * sum(1 for i in bi if i["status"] == "Online"), 2),
+                     "reserved_fee": round(res_by_bag.get(b["objectId"], 0.0), 2) if have_res else round(ad_fee_unit * sum(1 for i in bi if i["status"] == "Online"), 2),
+                     "reserved_calc": round(ad_fee_unit * sum(1 for i in bi if i["status"] == "Online"), 2),
+                     "received_at": min([i["assorted_at"] for i in bi if i.get("assorted_at")] or [None]) if any(i.get("assorted_at") for i in bi) else None,
+                     "first_online": min([i["put_at"] for i in bi if i.get("put_at")]) if any(i.get("put_at") for i in bi) else None,
                      "gone": sum(1 for i in bi if i["status"] in ("Gespendet", "Zurückgeschickt", "Entfernt", "Abgelehnt", "Verloren")),
                      "open_prices": [i["price"] for i in bi if i["status"] == "Online"]})
     # Verkauft, aber noch nicht abgerechnet (Status "såld"): Sellpy nennt kein Zahlungsdatum,
@@ -206,6 +217,7 @@ def transform(raw):
         # Sellpy bucht Erstattungen negativ, Rücksendekosten (CLAIM_FREIGHT) positiv
         refunded = -sum(cents(l.get("amountIncludingTax")) for l in li if l.get("type") in ("ITEM_REFUND", "FREIGHT_REFUND"))
         return_fees = sum(cents(l.get("amountIncludingTax")) for l in li if l.get("type") == "CLAIM_FREIGHT")
+        disc = lambda t: sum(cents(l.get("discountAmount")) for l in li if l.get("type") == t)  # noqa: E731
         o_items = []
         for it in o.get("items") or []:
             meta = it.get("localizedMetadata") or {}
@@ -225,6 +237,8 @@ def transform(raw):
         back = [r for r in o_items if r["status"] in ("Zurückgeschickt", "Reklamiert")]
         orders.append({"id": o["objectId"], "at": o.get("datePaid") or o.get("createdAt"), "total": 0 if canceled else total,
                        "freight": (o.get("freightPayment") or {}).get("amount") or 0, "fast": bool(o.get("isFastHandling")),
+                       "save_ship": disc("FREIGHT"), "save_fast": disc("FAST_HANDLING"), "save_item": disc("ITEM"),
+                       "claim_fees": return_fees,
                        "credits": ((o.get("creditPaymentCapture") or {}).get("amount") or 0) / 100,
                        "items": len(o_items), "kept": len(kept), "kept_value": sum(r["price"] for r in kept),
                        "returned": len(back), "claimed": sum(1 for r in o_items if r["status"] == "Reklamiert"), "returned_value": sum(r["price"] for r in back),
@@ -232,6 +246,11 @@ def transform(raw):
                        "effective": (0 if canceled else total) - (refunded if li else sum(r["price"] for r in back)) + return_fees,
                        "status": "Storniert" if canceled else ("Geliefert" if o.get("dateDelivered") else "Unterwegs"),
                        "kids": bool(o_items) and all(r["kids"] for r in o_items)})
+    prow = {p["item"]: p for p in purchases}
+    claims = [{"at": c.get("createdAt"), "type": c.get("type"), "status": c.get("status"), "offer": c.get("offer"), "paid": c.get("paidAt"),
+               "brand": (prow.get((c.get("item") or {}).get("objectId")) or {}).get("brand"), "kind": (prow.get((c.get("item") or {}).get("objectId")) or {}).get("kind"),
+               "price": (prow.get((c.get("item") or {}).get("objectId")) or {}).get("price"), "category": (prow.get((c.get("item") or {}).get("objectId")) or {}).get("category")}
+              for c in raw.get("claims", [])]
     # Favoriten: Einträge (auch entfernte) und Details der aktuell aktiven
     bought = {p["item"]: p["status"] for p in purchases if p["status"] != "Storniert"}
     hits = {h["objectId"]: h for h in raw.get("fav_items", [])}
@@ -295,7 +314,7 @@ def transform(raw):
     return {"items": items, "sales": sorted(sales, key=lambda s: s["sold_at"] or ""), "bags": sorted(bags, key=lambda b: b["created_at"] or ""),
             "payouts": payouts, "unsold_fees": unsold_fees, "credits": credits, "credit_now": raw.get("credit_now"), "other_tx_types": other_types, "purchases": sorted(purchases, key=lambda r: r["at"] or ""),
             "orders": sorted(orders, key=lambda r: r["at"] or ""),
-            "pending": sorted(pending, key=lambda r: r["sold_at"] or ""), "ad_fee_unit": ad_fee_unit, "gh_token": os.environ.get("DISPATCH_TOKEN", "").strip() or None, "checks": checks, "lag_median": lag_median, "lag_n": len(lags), "likes": likes,
+            "pending": sorted(pending, key=lambda r: r["sold_at"] or ""), "ad_fee_unit": ad_fee_unit, "gh_token": os.environ.get("DISPATCH_TOKEN", "").strip() or None, "checks": checks, "claims": claims, "reserved_n": res_n, "reserved_total": round(sum(res_by_bag.values()), 2), "reserved_known": have_res, "lag_median": lag_median, "lag_n": len(lags), "likes": likes,
             "wish": sorted(wish_events, key=lambda e: e["at"] or ""), "favs": sorted(favs, key=lambda e: e["at"] or ""),
             "fetched_at": raw.get("fetched_at")}
 
