@@ -1,24 +1,14 @@
 #!/usr/bin/env python3
-"""Temporär: welche zusätzlichen Daten liefert Sellpy?"""
-import json, sys, re
+"""Temporär 2: First-Abo, Guthaben, Positionen, Laufzeiten."""
+import json, sys, re, statistics
 from pathlib import Path
 from collections import Counter
+from datetime import datetime
 from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_sellpy as F
 
-out = {"ops": {}, "links": [], "notes": {}}
-KEY = re.compile(r"balance|payout|credit|subscri|first|member|abo|fee|shipping|freight|plan|bag", re.I)
-def walk(o, path, acc, depth=0):
-    if depth > 7: return
-    if isinstance(o, dict):
-        for k, v in o.items():
-            p = f"{path}.{k}"
-            if KEY.search(k): acc[p] = json.dumps(v, ensure_ascii=False)[:160]
-            walk(v, p, acc, depth + 1)
-    elif isinstance(o, list):
-        for v in o[:2]: walk(v, path + "[]", acc, depth + 1)
-
+out = {"ops": {}, "notes": {}}
 with sync_playwright() as p:
     b = p.chromium.launch(headless=True)
     ctx = b.new_context(locale="de-DE", timezone_id="Europe/Berlin", viewport={"width": 1280, "height": 900},
@@ -32,64 +22,47 @@ with sync_playwright() as p:
         try: body = r.text(); req = r.request.post_data or ""
         except Exception: return
         m = re.search(r'"operationName":"(\w+)"', req); op = m.group(1) if m else "?"
-        try: j = json.loads(body)
-        except Exception: return
-        acc = {}; walk(j, "", acc)
-        if acc: out["ops"].setdefault(cur["u"] + " :: " + op, {}).update(acc)
+        if op in ("currentUser", "profileQuery"): return
+        out["ops"][cur["u"] + " :: " + op] = {"req": req[:700], "resp": re.sub(r"\s+", " ", body)[:1800]}
     page.on("request", on_req); page.on("response", on_resp)
     F.login(page)
-    for path in ["/sales", "/profile", "/my-sellpy", "/first", "/sellpy-first", "/membership"]:
+    for path in ["/first", "/credit/balance", "/sales"]:
         cur["u"] = path
         try:
-            page.goto(F.BASE + path, wait_until="domcontentloaded", timeout=40000); page.wait_for_timeout(5000)
-            out["links"] += [path + " -> " + h for h in page.eval_on_selector_all("a[href]", "els=>els.map(e=>e.getAttribute('href'))") if re.search(r"first|member|profile|account|sales|payout|balance|credit|abo", h or "", re.I)][:15]
+            page.goto(F.BASE + path, wait_until="domcontentloaded", timeout=40000); page.wait_for_timeout(6000)
+            out["notes"][path + "_text"] = re.sub(r"\s+", " ", page.inner_text("body"))[:1400]
         except Exception as e: out["notes"][path] = str(e)[:80]
     s = F.Sellpy(page, session["token"], session["app"])
     uid = s.q("query { currentUser { objectId } }")["data"]["currentUser"]["objectId"]
-    # 1) optionale Artikelfelder
-    stats = {}
-    for f in ["paidAt", "putOnShelfAt", "assortedAt", "donateAfter", "updatedAt", "createdAt"]:
-        r = s.q("query { items(first: 1) { edges { node { objectId %s } } } }" % f, allow_errors=True)
-        stats[f] = "ok" if not r.get("errors") else "fehlt"
-    out["item_fields"] = stats
-    fields = [f for f, v in stats.items() if v == "ok"]
     items = s.pages("""query I($uid: ID!, $first: Int, $after: String) {
       items(where: {user: {have: {objectId: {equalTo: $uid}}}}, first: $first, after: $after, order: [createdAt_DESC]) {
-        pageInfo { hasNextPage endCursor } edges { node { objectId createdAt itemStatus %s bag { objectId } } } } }""" % " ".join(fields), "items", {"uid": uid})
-    nn = {}
-    for f in fields:
-        c = Counter((i.get("itemStatus"), i.get(f) is not None) for i in items); nn[f] = {f"{k[0]}:{'gesetzt' if k[1] else 'leer'}": v for k, v in c.items()}
-    out["item_nonnull"] = nn
-    out["online_sample"] = [{k: i.get(k) for k in fields + ["objectId"]} for i in items if i.get("itemStatus") == "utlagd"][:10]
-    out["donated_sample"] = [{k: i.get(k) for k in fields + ["itemStatus"]} for i in items if i.get("itemStatus") in ("skänkt", "skänktDirekt")][:6]
-    # 2) reservierte Buchungen
-    for q in ['query { reservedBalanceTransactions(first: 200) { count edges { node { objectId type delta createdAt settledAt item { objectId } sale { objectId } } } } }',
-              'query { reservedBalanceTransactions(first: 3) { edges { node { objectId type delta createdAt } } } }']:
-        r = s.q(q, allow_errors=True)
-        out["reserved"] = json.dumps(r, ensure_ascii=False)[:1800]
-        if not r.get("errors"):
-            edges = ((r.get("data") or {}).get("reservedBalanceTransactions") or {}).get("edges", [])
-            out["reserved_summary"] = {"n": len(edges), "types": dict(Counter(e["node"]["type"] for e in edges)),
-                                       "sum": round(sum(e["node"]["delta"]["amount"] for e in edges) / 100, 2) if edges and isinstance(edges[0]["node"].get("delta"), dict) else None}
-            break
-    # 3) Bestellungen: Versand/Rabatte
-    orders = s.pages("""query O($uid: ID!, $first: Int, $after: String) {
-      orders(where: {user: {have: {objectId: {equalTo: $uid}}}}, first: $first, after: $after, order: createdAt_DESC) {
-        pageInfo { hasNextPage endCursor } edges { node { objectId createdAt status orderPayment freightPayment isFastHandling datePaid dateDelivered } } } }""", "orders", {"uid": uid})
-    out["orders_n"] = len(orders)
-    out["orders_sample"] = orders[:3]
-    tot = Counter(); cnt = Counter()
-    for o in orders[:25]:
+        pageInfo { hasNextPage endCursor } edges { node { objectId createdAt itemStatus putOnShelfAt assortedAt donateAfter updatedAt bag { objectId } } } } }""", "items", {"uid": uid})
+    P = lambda x: datetime.fromisoformat(x.replace("Z", "+00:00"))
+    life = [(P(i["updatedAt"]) - P(i["putOnShelfAt"])).days for i in items if i["itemStatus"] == "skänkt" and i.get("putOnShelfAt")]
+    out["donate_after_set"] = sum(1 for i in items if i.get("donateAfter"))
+    out["life_skankt_days"] = sorted(life)
+    sold = [(P(i["updatedAt"]) - P(i["putOnShelfAt"])).days for i in items if i["itemStatus"] == "betald" and i.get("putOnShelfAt")]
+    out["life_sold_days"] = {"median": statistics.median(sold) if sold else None, "max": max(sold) if sold else None}
+    out["shelf_vs_assorted_days"] = sorted((P(i["putOnShelfAt"]) - P(i["assortedAt"])).days for i in items if i.get("putOnShelfAt"))[::12]
+    # Bag -> erste Online-Stellung (Durchlaufzeit)
+    bags = s.pages("""query G($uid: ID!, $first: Int, $after: String) { bags(where: {user: {have: {objectId: {equalTo: $uid}}}}, first: $first, after: $after, order: createdAt_DESC) {
+      pageInfo { hasNextPage endCursor } edges { node { objectId createdAt status region } } } }""", "bags", {"uid": uid})
+    first_on = {}
+    for i in items:
+        bid = (i.get("bag") or {}).get("objectId")
+        if bid and i.get("putOnShelfAt"): first_on[bid] = min(first_on.get(bid, "9"), i["putOnShelfAt"])
+        if bid and i.get("assortedAt"): out.setdefault("assorted", {}).setdefault(bid, i["assortedAt"]); out["assorted"][bid] = min(out["assorted"][bid], i["assortedAt"])
+    out["bag_timing"] = [{"bag": b_["createdAt"][:10], "status": b_["status"], "assorted": (out.get("assorted", {}).get(b_["objectId"]) or "")[:10], "first_online": (first_on.get(b_["objectId"]) or "")[:10]} for b_ in bags]
+    out.pop("assorted", None)
+    # Positionen
+    orders = s.pages("""query O($uid: ID!, $first: Int, $after: String) { orders(where: {user: {have: {objectId: {equalTo: $uid}}}}, first: $first, after: $after, order: createdAt_DESC) {
+      pageInfo { hasNextPage endCursor } edges { node { objectId createdAt } } } }""", "orders", {"uid": uid})
+    li = []
+    for o in orders[:4]:
         r = s.q("query L($id: ID!) { fetchLineItemsByOrder(orderId: $id) { type amountIncludingTax discountAmount } }", {"id": o["objectId"]}, allow_errors=True)
-        for li in (r.get("data") or {}).get("fetchLineItemsByOrder") or []:
-            tot[li["type"]] += (li.get("amountIncludingTax") or 0) / 100 if isinstance(li.get("amountIncludingTax"), (int, float)) else 0
-            cnt[li["type"]] += 1
-    out["lineitem_types"] = {k: {"n": cnt[k], "sum_eur": round(tot[k], 2)} for k in cnt}
-    # 4) Guthaben/Abo (Raten)
-    for name, q in {"credit": 'query { currentUserCredit(currency: "EUR") }',
-                    "me_fields": 'query { currentUser { objectId createdAt } }'}.items():
-        out["notes"][name] = json.dumps(s.q(q, allow_errors=True))[:300]
+        li.append(((r.get("data") or {}).get("fetchLineItemsByOrder") or [])[:6])
+    out["lineitems_sample"] = li
     b.close()
 Path("data").mkdir(exist_ok=True)
 Path("data/probe.json").write_text(json.dumps(out, ensure_ascii=False))
-print("ops", len(out["ops"]), "links", len(out["links"]))
+print("ops", len(out["ops"]))

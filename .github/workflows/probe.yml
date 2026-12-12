@@ -1,4 +1,4 @@
-name: Einrichtung – weitere Daten 1 (temporär)
+name: Einrichtung – weitere Daten 2 (temporär)
 on:
   push:
     paths: [.github/workflows/probe.yml]
