@@ -291,6 +291,7 @@ tr.sub td{background:var(--bg);font-size:12px;white-space:normal}
       <div style="display:flex;gap:8px;align-items:center;margin:6px 0"><span>Ziel</span><input id="p-goal" type="number" inputmode="decimal" min="0" step="10" style="width:90px;font:inherit;padding:6px 8px;border-radius:9px;border:1px solid var(--line);background:transparent;color:inherit"><span>€ netto</span></div>
       <div id="p-goalbar"></div></div>
     <div class="card"><h2>Prognose nächste 30/60/90 Tage</h2><div class="note" id="p-note"></div><div id="p-table"></div></div>
+    <div class="card"><h2>Wie gut war die Prognose?</h2><div class="note" id="p-btnote"></div><div id="p-bt"></div></div>
     <div class="card"><h2>Alter der Online-Artikel</h2><div class="note" id="p-agenote"></div><div id="p-age"></div><div id="p-old"></div></div>
     <div class="card"><h2>Preis und Verkaufsdauer</h2><div class="note">Mittlere Tage online bis zum Verkauf, je Preisklasse (verkaufte Artikel)</div><div id="p-price"></div></div>
     <div class="grid2">
@@ -828,14 +829,15 @@ function renderMonths(){
 /* ---------- Prognose ---------- */
 const med2 = a => { const b = a.filter(x => x != null).sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
 const startOf = i => { const t = i.put_at || i.assorted_at || i.created_at; return t ? new Date(t).getTime() : null; };
-function survival(){
-  // Kaplan-Meier: Ereignis = verkauft; abgelaufene und noch online stehende Artikel sind "zensiert"
-  const now = Date.now(), ev = [];
+function survival(tc){
+  // Kaplan-Meier: Ereignis = verkauft; abgelaufene und noch offene Artikel sind "zensiert". tc = Stichtag (nur Wissen bis dahin)
+  tc = tc || Date.now(); const ev = [];
   for (const i of D.items) {
-    const t0 = startOf(i); if (t0 == null) continue;
-    if (i.outcome === "sold") { const s = D.sales.find(x => x.id === i.id); if (s && s.days_listed != null) ev.push([Math.max(s.days_listed, 0), 1]); }
-    else if (i.outcome === "expired" && i.end_at) ev.push([Math.max((new Date(i.end_at).getTime() - t0) / DAY, 0), 0]);
-    else if (i.outcome === "online") ev.push([Math.max((now - t0) / DAY, 0), 0]);
+    const t0 = startOf(i); if (t0 == null || t0 > tc) continue;
+    const sd = i.outcome === "sold" ? D.sales.find(x => x.id === i.id) : null;
+    const tend = sd ? new Date(sd.sold_at).getTime() : (i.outcome === "expired" && i.end_at ? new Date(i.end_at).getTime() : null);
+    if (tend != null && tend <= tc) { if (sd) { if (sd.days_listed != null) ev.push([Math.max(sd.days_listed, 0), 1]); } else ev.push([Math.max((tend - t0) / DAY, 0), 0]); }
+    else if (i.outcome === "sold" || i.outcome === "expired" || i.outcome === "online") ev.push([Math.max((tc - t0) / DAY, 0), 0]);
   }
   ev.sort((a, b) => a[0] - b[0]);
   let S = 1, risk = ev.length; const steps = [];
@@ -846,8 +848,43 @@ function survival(){
   }
   return t => { let v = 1; for (const [d, s] of steps) { if (d <= t) v = s; else break; } return v; };
 }
+function backtest(N){
+  // Prognose zu früheren Stichtagen (nur mit damaligem Wissen) gegen das, was danach wirklich passiert ist
+  const ratio = shareRatio(), now = Date.now(), starts = D.items.map(startOf).filter(x => x != null);
+  if (!starts.length) return [];
+  const out = [], first = Math.min(...starts) + 30 * DAY, sold = new Map(D.sales.map(x => [x.id, x]));
+  for (let tc = now - N * DAY; tc >= first; tc -= N * DAY) {
+    const S = survival(tc); let pn = 0, pnet = 0, cnt = 0;
+    for (const i of D.items) {
+      const t0 = startOf(i); if (t0 == null || t0 > tc || !kidsOk(i)) continue;
+      const sd = sold.get(i.id), tsold = sd ? new Date(sd.sold_at).getTime() : null, tend = i.outcome === "expired" && i.end_at ? new Date(i.end_at).getTime() : null;
+      if ((tsold != null && tsold <= tc) || (tend != null && tend <= tc)) continue;
+      cnt++; const a = (tc - t0) / DAY, s0 = S(a), p = s0 > 0.02 ? 1 - S(a + N) / s0 : 0;
+      pn += p; pnet += p * i.price * ratio(i.price);
+    }
+    const act = D.sales.filter(x => { const t = new Date(x.sold_at).getTime(); return t > tc && t <= tc + N * DAY && kidsOk(x); });
+    out.push({at: tc, online: cnt, pn, pnet, an: act.length, anet: sum(act, x => x.net)});
+  }
+  return out.reverse();
+}
+function btChart(el, rows, N){
+  if (rows.length < 2) { el.innerHTML = '<div class="empty">Noch zu wenig Verlauf für einen Vergleich.</div>'; return; }
+  const W = 340, H = 170, pl = 34, pb = 26, bw = (W - pl) / rows.length, mx = Math.max(...rows.map(r => Math.max(r.pnet, r.anet)), 1);
+  const y = v => H - pb - v / mx * (H - pb - 10), g = [0, 0.5, 1].map(f => f * mx);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Prognose gegen Ergebnis">`;
+  for (const v of g) svg += `<line x1="${pl}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${pl - 4}" y="${y(v) + 4}" text-anchor="end" font-size="10" fill="var(--text-muted)">${Math.round(v)}</text>`;
+  rows.forEach((r, k) => { const x0 = pl + k * bw + bw * 0.12, w = bw * 0.36, d = new Date(r.at + N * DAY);
+    svg += `<rect x="${x0}" y="${y(r.pnet)}" width="${w}" height="${H - pb - y(r.pnet)}" fill="#9db7d9" rx="2"/><rect x="${x0 + w + 2}" y="${y(r.anet)}" width="${w}" height="${H - pb - y(r.anet)}" fill="#2a78d6" rx="2"/>` +
+      `<text x="${x0 + w}" y="${H - 10}" text-anchor="middle" font-size="9" fill="var(--text-muted)">${d.getDate()}.${d.getMonth() + 1}.</text>`; });
+  el.innerHTML = svg + "</svg>";
+}
 function renderFore(){
   const S = survival(), ratio = shareRatio(), now = Date.now();
+  const bt = backtest(30), btn = backtest(30).filter(r => r.anet > 0 || r.pnet > 0);
+  btChart(document.getElementById("p-bt"), bt, 30);
+  if (btn.length >= 2) { const sp = sum(btn, r => r.pnet), sa = sum(btn, r => r.anet), mae = sum(btn, r => Math.abs(r.pnet - r.anet)) / btn.length;
+    document.getElementById("p-btnote").textContent = `Je 30-Tage-Zeitraum: hellblau = damalige Prognose (Netto in €), dunkelblau = tatsächliches Netto. Über ${btn.length} Zeiträume lag die Prognose insgesamt bei ${eur0.format(sp)} gegen tatsächlich ${eur0.format(sa)} (${sa ? (sp / sa >= 1 ? "+" : "") + Math.round((sp / sa - 1) * 100) + " %" : "–"}); durchschnittliche Abweichung pro Zeitraum ${eur0.format(mae)}. Rückblick mit heutigen Preisen und Abrechnungsdatum als Verkaufsdatum, daher nur eine Näherung.`; }
+  else document.getElementById("p-btnote").textContent = "Noch zu wenig Verlauf für einen Vergleich.";
   const on = D.items.filter(i => i.status === "Online" && kidsOk(i));
   const cell = N => { let n = 0, net = 0; for (const i of on) { const t0 = startOf(i); if (t0 == null) continue; const a = (now - t0) / DAY, s0 = S(a);
       const p = s0 > 0.02 ? 1 - S(a + N) / s0 : 0; n += p; net += p * i.price * ratio(i.price); } return {n, net}; };
