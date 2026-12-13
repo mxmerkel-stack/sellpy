@@ -154,6 +154,15 @@ def transform(raw):
     # Sellpy zieht die Anzeigengebühr für Artikel, die noch online sind, schon als "reserviert" ab (App: Verkaufsanteil -> Anzeigengebühren)
     fee_amounts = [round(-t["delta"]["amount"] / 100, 2) for t in raw.get("balance", []) if t["type"] == "itemAdFee"]
     ad_fee_unit = max(set(fee_amounts), key=fee_amounts.count) if fee_amounts else 1.2
+    # Seit 2. November 2026 gelten neue Preise (laut Sellpy u. a. 1,30 € Anzeigengebühr): für Hochrechnungen den aktuellen Satz nehmen,
+    # und zwar aus den Reservierungen für Artikel, die seit dem Stichtag online sind (sonst aus allen Reservierungen)
+    start_of = {i["id"]: (i.get("put_at") or i.get("assorted_at") or i.get("created_at") or "") for i in items}
+    recent = [round(-r_["a"] / 100, 2) for r_ in raw.get("reserved") or [] if r_.get("t") == "itemAdFee" and r_.get("a") and start_of.get(r_.get("i"), "") >= "2026-11-02"]
+    allres = [round(-r_["a"] / 100, 2) for r_ in raw.get("reserved") or [] if r_.get("t") == "itemAdFee" and r_.get("a")]
+    if recent:
+        ad_fee_unit = max(set(recent), key=recent.count)
+    elif allres:
+        ad_fee_unit = max(set(allres), key=allres.count)
     online_ids = {i["id"] for i in items if i["status"] == "Online"}
     res_by_bag, res_n = defaultdict(float), 0
     for r_ in raw.get("reserved") or []:
